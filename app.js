@@ -31,8 +31,39 @@ const LEVELS = {
 };
 
 /* State: kept on this device, so a reload does not lose a two-hour test. */
-let st = null, rec = {}, stream = null, run = 0, busy = false, paused = false, deadline = 0;
+let st = null, rec = {}, stream = null, run = 0, busy = false, paused = false, deadline = 0, dir = 0, roll = 0;
 const KEY = 'mock-test';
+/* Motion helpers. Reduced motion turns them all off. */
+const calm = matchMedia('(prefers-reduced-motion: reduce)');
+const bump = el => { if (!el || calm.matches) return; el.classList.remove('bump'); void el.offsetWidth; el.classList.add('bump'); };
+// Count a score up from 0 in about 650 ms.
+function rollUp(el) {
+  const end = parseFloat(el.textContent); if (calm.matches || isNaN(end)) return;
+  const tok = ++roll, t0 = performance.now(); el.textContent = (0).toFixed(1);
+  const tick = now => { if (tok !== roll) return; const p = Math.min(1, (now - t0) / 650); el.textContent = (end * (1 - (1 - p) ** 3)).toFixed(1); if (p < 1) requestAnimationFrame(tick); };
+  requestAnimationFrame(tick);
+}
+// Open or close a <details> with a short height animation. A second tap during it turns around from where it is.
+const isOpen = d => d.dataset.to ? d.dataset.to === 'open' : d.open;
+function fold(d, open) {
+  const sum = d.firstElementChild, from = d.offsetHeight; d.anim?.cancel(); d.dataset.to = open ? 'open' : 'closed';
+  if (calm.matches || !d.animate) { d.open = open; delete d.dataset.to; return; }
+  d.style.overflow = 'hidden'; if (open) d.open = true;
+  const to = open ? d.offsetHeight : sum.offsetHeight + d.offsetHeight - d.clientHeight;
+  const a = d.anim = d.animate({ height: [from + 'px', to + 'px'] }, { duration: 240, easing: 'cubic-bezier(.2,.8,.2,1)' });
+  a.onfinish = () => { if (d.anim !== a) return; d.anim = null; d.style.overflow = ''; delete d.dataset.to; if (!open) d.open = false; };
+}
+app.addEventListener('click', e => {
+  const s = e.target.closest('summary'), d = s?.parentElement; if (!d || d.tagName !== 'DETAILS') return;
+  e.preventDefault(); const open = !isOpen(d);
+  if (open && d.dataset.x) for (const o of app.querySelectorAll(`details[data-x="${d.dataset.x}"]`)) if (o !== d && isOpen(o)) fold(o, false);
+  fold(d, open);
+});
+app.addEventListener('change', e => {
+  const t = e.target;
+  if (t.matches('input[type=radio], input[type=checkbox]')) bump(t.closest('label'));
+  bump(t.closest('.gw')?.querySelector('.n') || t.closest('.q')?.querySelector('.n'));
+});
 const save = () => { try { localStorage.setItem(KEY, JSON.stringify(st)); } catch {} };
 const load = () => { try { const s = JSON.parse(localStorage.getItem(KEY)); return s && FORMS[s.test]?.forms[s.len] && planOf(s)[s.si] && s; } catch { return null; } };
 const cur = () => planOf(st)[st.si], scr = () => cur().screens[st.qi];
@@ -76,7 +107,7 @@ function home() {
   stopAll(); dropMic(); const old = load(); document.body.style.removeProperty('--p');
   app.innerHTML = `<div class="card"><h1 tabindex="-1">Which test are you taking?</h1>
   ${old ? `<div class="acts mid" style="margin:-14px 0 26px"><button class="btn" data-do="resume">${old.end ? 'See your last result' : 'Resume your unfinished test'}</button></div>` : ''}
-  ${Object.entries(FORMS).map(([id, t], i) => `<details class="row" name="test" ${i ? '' : 'open'}><summary><span class="n">${t.scale}</span><span class="grow">${t.name}</span></summary>
+  ${Object.entries(FORMS).map(([id, t], i) => `<details class="row" data-x="test" ${i ? '' : 'open'}><summary><span class="n">${t.scale}</span><span class="grow">${t.name}</span></summary>
     <form class="in" data-test="${id}"><p class="lbl" id="l${id}">Length</p><div class="pick four" role="radiogroup" aria-labelledby="l${id}">${Object.entries(t.forms).map(([k, f]) => `<label><input type="radio" name="len" value="${k}" ${k === 'express' ? 'checked' : ''}><b>${cap(k)}</b><span class="t">${f.time}</span>${f.what}</label>`).join('')}</div>
     <p class="lbl" id="r${id}">Conditions</p><div class="pick three" role="radiogroup" aria-labelledby="r${id}">${Object.entries(RULES).map(([k, [a, b]]) => `<label><input type="radio" name="mode" value="${k}" ${k === 'strict' ? 'checked' : ''}><b>${a}</b>${b}</label>`).join('')}</div>
     <div class="acts"><button class="btn">Start the test</button>${old && !old.end ? '<span>This replaces your unfinished test.</span>' : ''}</div></form></details>`).join('')}
@@ -89,7 +120,7 @@ app.addEventListener('submit', e => {
 });
 
 /* Section flow */
-function page(html, cls = '') { app.innerHTML = `<div class="card ${cls}">${html}</div>`; scrollTo({ top: 0, behavior: 'instant' }); $('h1', app)?.focus({ preventScroll: true }); }
+function page(html, cls = '') { app.innerHTML = `<div class="card ${cls}"${dir ? ` data-dir="${dir > 0 ? 'fwd' : 'back'}"` : ''}>${html}</div>`; dir = 0; scrollTo({ top: 0, behavior: 'instant' }); $('h1', app)?.focus({ preventScroll: true }); }
 const count1 = s => { const n = s.screens.reduce((a, x) => a + (x.qs || []).reduce((b, q) => b + marks(q), 0), 0), t = s.screens.filter(x => x.kind === 'write').length, k = s.screens.filter(x => x.kind === 'speak').length; return n ? n + ' questions' : t ? `${t} task${t > 1 ? 's' : ''}` : k + ' answers'; };
 function intro() {
   stopAll(); const s = cur(), all = planOf(st); if (s.skill !== 'speaking') dropMic();
@@ -120,7 +151,7 @@ function draw() {
   let n = first; const qs = (x.qs || []).map((q, i) => { const h = block(q, x.id + '/' + i, n); n += marks(q); return h; }).join('');
   const body = {
     read: () => `<div class="two"><article class="paper" tabindex="0" aria-label="Text"><h1 tabindex="-1">${esc(x.title)}</h1>${paras(x.text)}</article><div class="qs">${qs}</div></div>`,
-    listen: () => `<h1 tabindex="-1">${esc(x.title)}</h1>${x.sub ? `<p class="sub">${esc(x.sub)}</p>` : ''}<div class="play"><p id="say" role="status"></p><button class="btn alt" id="go"></button></div><div class="qs">${qs}</div>`,
+    listen: () => `<h1 tabindex="-1">${esc(x.title)}</h1>${x.sub ? `<p class="sub">${esc(x.sub)}</p>` : ''}<div class="play"><span class="eq" aria-hidden="true"><i></i><i></i><i></i><i></i></span><p id="say" role="status"></p><button class="btn alt" id="go"></button></div><div class="qs">${qs}</div>`,
     quiz: () => `<h1 tabindex="-1">${esc(x.title)}</h1><div class="qs">${qs}</div>`,
     write: () => `<div class="two"><div class="paper"><h1 tabindex="-1">${esc(x.title)}</h1>${paras(x.prompt)}${x.chart ? chart(x.chart) : ''}</div><div><textarea id="essay" aria-label="Your answer" spellcheck="false" autocomplete="off" autocapitalize="off">${esc(st.ans[x.id])}</textarea><p class="help" id="wc"></p></div></div>`,
     speak: () => `<div class="speak"><h1 tabindex="-1">${esc(x.title)}</h1>${x.sub ? `<p class="sub">${esc(x.sub)}</p>` : ''}${x.card ? `<div class="paper">${paras(x.card)}</div>` : x.rep || x.hide ? '' : `<p class="ask">${esc(x.say[0][1])}</p>`}<div class="big" id="num">&nbsp;</div><p class="help" id="say" role="status"></p><div class="acts mid"><button class="btn" id="go"></button></div></div>`,
@@ -134,10 +165,10 @@ const lock = on => { busy = on; for (const b of [$('#next'), $('[data-do=pause]'
 async function listenTo(x) {
   const me = run, free = st.mode === 'free', go = $('#go'), msg = $('#say');
   const play = async () => {
-    go.hidden = true; if (!free) lock(true); msg.textContent = 'Playing. Listen carefully.';
+    go.hidden = true; if (!free) lock(true); $('.play').classList.add('live'); msg.textContent = 'Playing. Listen carefully.';
     try { await clip(x.id, me); st.heard[x.id] = 1; save(); msg.textContent = free ? 'Recording finished.' : 'Recording finished. It plays only once.'; }
     catch (e) { if (me !== run) return; msg.innerHTML = `The recording did not play, so here is the text. ${x.say.map(l => esc(l[1])).join(' ')}`; }
-    lock(false); if (free) { go.hidden = false; go.textContent = 'Play again'; go.onclick = play; }
+    lock(false); $('.play').classList.remove('live'); if (free) { go.hidden = false; go.textContent = 'Play again'; go.onclick = play; }
   };
   if (st.heard[x.id] && !free) { go.hidden = true; msg.textContent = 'You have already heard this recording.'; return; }
   go.textContent = 'Play now';
@@ -161,7 +192,7 @@ function record(id) {
   };
 }
 async function speak(x) {
-  const me = run, go = $('#go'), msg = $('#say'), num = $('#num'), show = n => { num.textContent = n; };
+  const me = run, go = $('#go'), msg = $('#say'), num = $('#num'), show = n => { if (num.textContent == n) return; num.textContent = n; bump(num); };
   const turn = async () => {
     let stop; lock(true); go.hidden = true;
     try {
@@ -173,7 +204,7 @@ async function speak(x) {
       await count(x.sec, me, show, go);
       go.hidden = true; msg.textContent = 'Saving your answer.'; const text = await stop(); alive(me);
       st.said[x.id] = text; if (x.rep) { if (text) st.rate[x.id] = repeatScore(x.rep, text); else delete st.rate[x.id]; } save();
-      num.textContent = '✓'; msg.textContent = 'Answer saved.'; lock(false);
+      num.textContent = '✓'; bump(num); msg.textContent = 'Answer saved.'; lock(false);
       if (st.mode === 'strict') return st.qi + 1 < cur().screens.length ? move(1) : finish();
       if (st.mode === 'free') { go.hidden = false; go.textContent = 'Try again'; go.onclick = turn; }
     } catch { stop?.(); }
@@ -192,8 +223,9 @@ function block(q, key, n) {
   if (q.t === 'match') { const L = j => q.num ? roman[j] : 'ABCDEFGH'[j]; return `${help(q.h)}<ul class="list">${q.o.map((o, j) => `<li><b>${L(j)}</b>${esc(o)}</li>`).join('')}</ul>` + q.items.map(([t], i) => `<div class="q line ${v?.[i] != null ? 'done' : ''}">${chip(n + i)}<label for="${key}${i}">${esc(t)}</label><select id="${key}${i}" data-k="${key}" data-i="${i}"><option value="">Choose</option>${q.o.map((o, j) => `<option value="${j}" ${v?.[i] === j ? 'selected' : ''}>${L(j)}. ${esc(o)}</option>`).join('')}</select></div>`).join(''); }
   if (q.t === 'order') return `<div class="q ${v?.length === q.a.length ? 'done' : ''}" data-order="${key}">${order(q, key, n)}</div>`;
   let i = -1; const G = gaps(q);
-  return `${help(q.h)}<div class="notes ${q.ct ? 'ct' : ''}">${q.g.map(l => `<p>${md(l).replace(/\{.+?\}/g, () => { i++; const a = `data-k="${key}" data-i="${i}" data-g aria-label="Question ${n + i}"`, val = esc(v?.[i]);
-    return (q.ct ? '' : `<span class="n ${val ? 'on' : ''}">${n + i}</span>`) + (q.bank ? `<select ${a}><option value="">Choose</option>${q.bank.map(b => `<option ${v?.[i] === b ? 'selected' : ''}>${b}</option>`).join('')}</select>` : `<input ${a} value="${val}" autocomplete="off" autocapitalize="off" spellcheck="false" ${q.ct ? `maxlength="${G[i][0].length}" placeholder="${'_'.repeat(G[i][0].length)}" style="--w:${G[i][0].length}"` : ''}>`); })}</p>`).join('')}</div>`;
+  // A gap and the letters around it (the start of the word, a pound sign, a comma) are wrapped in one .gw, so a line never breaks inside a word or between a number and its field.
+  return `${help(q.h)}<div class="notes ${q.ct ? 'ct' : ''}">${q.g.map(l => `<p>${md(l).replace(/([^\s{}]*)\{.+?\}([^\s{}]*)/g, (m, pre, post) => { i++; const a = `data-k="${key}" data-i="${i}" data-g aria-label="${q.ct ? `Missing letters after ${pre.replace(/&#\d+;/g, '’') || 'the gap'}` : `Question ${n + i}`}"`, val = esc(v?.[i]);
+    return `<span class="gw">${q.ct ? '' : `<span class="n ${val ? 'on' : ''}">${n + i}</span>`}${pre}${q.bank ? `<select ${a}><option value="">Choose</option>${q.bank.map(b => `<option ${v?.[i] === b ? 'selected' : ''}>${b}</option>`).join('')}</select>` : `<input ${a} value="${val}" autocomplete="off" autocapitalize="off" spellcheck="false" ${q.ct ? `maxlength="${G[i][0].length}" placeholder="${'_'.repeat(G[i][0].length)}" style="--w:${G[i][0].length}"` : ''}>`}${post}</span>`; })}</p>`).join('')}</div>`;
 }
 function order(q, key, n) {
   const v = st.ans[key] || [];
@@ -213,12 +245,12 @@ app.addEventListener('input', e => {
   else { (st.ans[k] ||= [])[i] = 'g' in t.dataset ? t.value : t.value === '' ? null : +t.value; 'g' in t.dataset ? t.previousElementSibling?.classList.contains('n') && t.previousElementSibling.classList.toggle('on', !!t.value) : t.closest('.q').classList.toggle('done', t.value !== ''); }
   save();
 });
-const move = d => { st.qi += d; save(); draw(); };
+const move = d => { st.qi += d; dir = d; save(); draw(); };
 app.addEventListener('click', e => {
   const b = e.target.closest('button'); if (!b) return; const box = b.closest('[data-order]');
   if (box) {
     const k = box.dataset.order, [id, i] = k.split('/'), v = st.ans[k] ||= [], q = scr().qs[i]; if (b.dataset.add != null) v.push(b.dataset.add); else v.splice(b.dataset.del, 1);
-    box.innerHTML = order(q, k, $('.n', box).textContent); box.classList.toggle('done', v.length === q.a.length); (box.querySelector('[data-add]') || box.querySelector('[data-del]')).focus(); return save();
+    box.innerHTML = order(q, k, $('.n', box).textContent); box.classList.toggle('done', v.length === q.a.length); if (b.dataset.add != null) [...box.querySelectorAll('.tiles.ans button')].pop()?.classList.add('pop'); (box.querySelector('[data-add]') || box.querySelector('[data-del]')).focus(); return save();
   }
   ({
     home, begin, finish, next: () => move(1), back: () => move(-1),
@@ -255,13 +287,13 @@ function results() {
     ${skillsOf(st).map(s => `<details class="row"><summary><span class="n on" data-band="${s}"></span><span class="grow">${cap(s)}</span></summary><div class="in">${detail(s)}</div></details>`).join('')}
     <p class="foot">An estimate, not an official score. ${st.len === 'full' ? '' : 'A shorter test is less precise. '}${st.test === 'ielts' ? 'The marks needed for each band change slightly from one real test to the next.' : 'ETS does not publish how marks become scores, and the real test adapts its second part to your level.'}</p>
     <div class="acts mid"><button class="btn" data-do="home">Take another test</button></div>`);
-  tally();
+  tally(); rollUp($('#total'));
 }
 function tally() {
   const o = overall(st), f = FORMS[st.test], fix = x => x == null ? '–' : x.toFixed(1);
-  $('#total').textContent = fix(o.band);
+  roll++; const tot = $('#total'), nt = fix(o.band); if (tot.textContent !== nt) { const had = tot.textContent !== ''; tot.textContent = nt; if (had) bump(tot); }
   $('#note').textContent = o.done < o.of ? `${f.name}, from ${o.done} of ${o.of} sections. Open the sections marked – and score them to complete your result.` : `${f.name}, out of ${f.max}.${st.test === 'toefl' ? ` About ${TOEFL_120[o.band]} on the old 0–120 scale.` : ''}${o.of < 4 ? ` From ${o.of} sections only.` : ''}`;
-  document.querySelectorAll('[data-band]').forEach(x => { x.textContent = fix(band(st, x.dataset.band)); });
+  document.querySelectorAll('[data-band]').forEach(x => { const v = fix(band(st, x.dataset.band)); if (x.textContent !== v) { const had = x.textContent !== ''; x.textContent = v; if (had) bump(x); } });
   document.querySelectorAll('[data-tip]').forEach(p => { const v = st.rate[p.dataset.tip], set = LEVELS[p.dataset.set]; p.textContent = v == null ? 'Not scored yet.' : set[v] || 'Below the lowest description here.'; });
 }
 home();
